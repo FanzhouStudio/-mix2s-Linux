@@ -1,0 +1,27 @@
+--- a/arch/arm64/boot/dts/qcom/sdm845-xiaomi-polaris.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-xiaomi-polaris.dts
+@@ -63,6 +63,24 @@
+ 	};
+ 
+ 	reserved-memory {
++		/* OEM xbl_region starts at 0x85d00000 (2 MiB); sdm845.dtsi reserves 0x85e00000 (1 MiB). */
++		xbl_extra_mem: memory@85d00000 {
++			reg = <0 0x85d00000 0 0x100000>;
++			no-map;
++		};
++
++		/* OEM removed_region@85fc0000 spans to 0x8a900000; tz@86200000 ends at 0x88f00000. */
++		tz_extra_mem: memory@88f00000 {
++			reg = <0 0x88f00000 0 0x1a00000>;
++			no-map;
++		};
++
++		/* OEM ramdump_fb_region@af000000 (16 MiB, removed-dma-pool). */
++		ramdump_fb_mem: memory@af000000 {
++			reg = <0 0xaf000000 0 0x1000000>;
++			no-map;
++		};
++
+ 		adsp_mem: memory@8c500000 {
+ 			reg = <0 0x8c500000 0 0x1e00000>;
+ 			no-map;

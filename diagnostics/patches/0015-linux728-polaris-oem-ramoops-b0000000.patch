@@ -1,0 +1,20 @@
+--- a/arch/arm64/boot/dts/qcom/sdm845-xiaomi-polaris.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-xiaomi-polaris.dts
+@@ -106,6 +106,17 @@
+ 			no-map;
+ 		};
+ 
++		/* OEM LineageOS 4.9 persistent ramoops region (verified retained across warm reset). */
++		ramoops@b0000000 {
++			compatible = "ramoops";
++			reg = <0 0xb0000000 0 0x00400000>;
++			record-size = <0x00040000>;
++			console-size = <0x00040000>;
++			ftrace-size = <0x00040000>;
++			pmsg-size = <0x00200000>;
++			ecc-size = <0>;
++		};
++
+ 		rmtfs_mem: memory@f6301000 {
+ 			compatible = "qcom,rmtfs-mem";
+ 			reg = <0 0xf6301000 0 0x200000>;

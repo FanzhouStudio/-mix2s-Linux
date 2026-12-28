@@ -1,5 +1,14 @@
 # -mix2s-Linux
 
+## 2026-12-28 整机硬锁死根因修复与无头算力内核（Linux 7.2.8）
+
+困扰 `6.1`、`6.16.7`、`7.2.8` 的“整机 RCU stall / 硬锁死”根因已定位并实证修复：上游 `sdm845.dtsi` 与 `sdm845-xiaomi-polaris.dts` 漏保留了 **3 段 `Zone DMA` 内的 OEM `no-map` 物理内存洞（合计 `43 MiB`：`0x85d00000` `1 MiB`、`0x88f00000` `26 MiB`、`0xaf000000` `16 MiB`）**。详见完整报告与对照数据：[diagnostics/LINUX728-HEADLESS-LOCKUP-FIX.md](diagnostics/LINUX728-HEADLESS-LOCKUP-FIX.md)。
+
+- 新增修复补丁：[0015-linux728-polaris-oem-ramoops-b0000000.patch](diagnostics/patches/0015-linux728-polaris-oem-ramoops-b0000000.patch)（OEM 真实 `4 MiB` `ramoops@b0000000`）、[0016-linux728-polaris-oem-reserved-memory-holes.patch](diagnostics/patches/0016-linux728-polaris-oem-reserved-memory-holes.patch)（补齐 `43 MiB` `no-map` 空洞）。
+- 新增无头（Headless）算力内核构建流程：[diagnostics/build-linux728-headless.sh](diagnostics/build-linux728-headless.sh)、[diagnostics/build-linux728-headless-bootimg.py](diagnostics/build-linux728-headless-bootimg.py) 与配置 [release/polaris-linux-7.2.8-headless.config](release/polaris-linux-7.2.8-headless.config)（内置 `LMh`/`OSM-L3`/`BWMon`/`WDT`/`pstore`/`ZRAM`/USB `ACM+ECM`，关闭显示 KMS/背光并保留 `/dev/dri/renderD128` 节点）。
+- 新增诊断工具：[diagnostics/audit-oem-reserved-memory.py](diagnostics/audit-oem-reserved-memory.py)、[diagnostics/polaris-stress.c](diagnostics/polaris-stress.c)。
+- 五轮验证均为 RAM-only `fastboot boot`（块设备全程只读），未刷写分区；修复前在 `T+017s` 必现硬锁死（`Run 1`/`Run 2B`），合入 `0016` 后 `Run 3/4/5` 全部零错误通过。完整桌面 3D 负载、`ext4` 写入、电池限电及无线长稳尚未在修复版上复测。
+
 ## Xiaomi Mi MIX 2S (polaris) Ubuntu Linux
 
 Current dual-kernel preview: [v0.2.0-preview.1](https://github.com/FanzhouStudio/-mix2s-Linux/releases/tag/v0.2.0-preview.1). Read the [双内核中文安装说明](release/INSTALL-DUALKERNEL.zh-CN.md) and [Release notes](release/RELEASE_NOTES-DUALKERNEL.zh-CN.md) before flashing. Normal boot now uses Linux 7.2.8 from `boot`; Volume Up + Power uses Linux 6.1 from `recovery`. Both mount one Ubuntu 26.04.1 ARM64 rootfs on the former `userdata` partition. This does **not** implement Android/Ubuntu dual boot. Frequent whole-device RCU stalls remain unresolved, so the package is a preview rather than a stable daily-use release.
