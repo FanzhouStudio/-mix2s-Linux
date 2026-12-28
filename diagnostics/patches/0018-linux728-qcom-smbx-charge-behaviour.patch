@@ -1,0 +1,66 @@
+# Expose writable POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR (auto / inhibit-charge) on qcom_smbx.
+# Toggles CHARGING_ENABLE_CMD (0x42, BIT(0)) to stop battery charging without suspending
+# USBIN VBUS or dropping USB ECM/SSH connections.
+#
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -409,6 +409,7 @@
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+@@ -679,6 +680,16 @@
+ 		return smb_get_prop_usb_online(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		return smb_get_prop_status(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR: {
++		unsigned int cmd;
++		int rc = regmap_read(chip->regmap, chip->base + CHARGING_ENABLE_CMD, &cmd);
++		if (rc < 0)
++			return rc;
++		val->intval = (cmd & CHARGING_ENABLE_CMD_BIT) ?
++			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
++			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
++		return 0;
++	}
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		return smb_get_prop_health(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_USB_TYPE:
+@@ -699,6 +710,17 @@
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+ 					  USBIN_SUSPEND_BIT, !val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		if (val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO)
++			return regmap_update_bits(chip->regmap,
++						  chip->base + CHARGING_ENABLE_CMD,
++						  CHARGING_ENABLE_CMD_BIT,
++						  CHARGING_ENABLE_CMD_BIT);
++		if (val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
++			return regmap_update_bits(chip->regmap,
++						  chip->base + CHARGING_ENABLE_CMD,
++						  CHARGING_ENABLE_CMD_BIT, 0);
++		return -EINVAL;
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return smb_set_current_limit(chip, val->intval);
+ 	default:
+@@ -712,6 +734,7 @@
+ {
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return 1;
+ 	default:
+@@ -779,6 +802,8 @@
+ 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
++	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
++			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+ 	.properties = smb_properties,
+ 	.num_properties = ARRAY_SIZE(smb_properties),
+ 	.get_property = smb_get_property,

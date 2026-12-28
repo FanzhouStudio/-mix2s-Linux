@@ -1,0 +1,62 @@
+#!/bin/sh
+# Hysteresis charge limiter for Mi MIX 2S (polaris) on Linux 7.2.8 PMI8998.
+set -eu
+
+CONF=/etc/polaris-charge-limit.conf
+[ -r "$CONF" ] && . "$CONF"
+STOP="${STOP:-80}"
+START="${START:-70}"
+TEMP_MAX="${TEMP_MAX:-420}"
+INTERVAL="${INTERVAL:-30}"
+
+BAT=/sys/class/power_supply/qcom-battery
+CHG=/sys/class/power_supply/pmi8998-charger
+STATE_FILE=/run/polaris-charge-limit.state
+
+read_cur_behaviour() {
+    raw=$(cat "$CHG/charge_behaviour" 2>/dev/null || echo "")
+    case "$raw" in
+        *"[inhibit-charge]"*) echo "inhibit-charge" ;;
+        *"[auto]"*) echo "auto" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+set_behaviour() {
+    target="$1"
+    reason="$2"
+    cur=$(read_cur_behaviour)
+    if [ "$cur" != "$target" ]; then
+        printf '%s\n' "$target" > "$CHG/charge_behaviour"
+        echo "polaris-charge-limit: $cur -> $target ($reason)"
+    fi
+}
+
+last_state=""
+while :; do
+    if [ -r "$BAT/capacity" ] && [ -r "$CHG/charge_behaviour" ]; then
+        cap=$(cat "$BAT/capacity" 2>/dev/null || echo -1)
+        temp=$(cat "$BAT/temp" 2>/dev/null || echo 0)
+        vbat=$(cat "$BAT/voltage_now" 2>/dev/null || echo 0)
+        ibat=$(cat "$BAT/current_now" 2>/dev/null || echo 0)
+        chg_st=$(cat "$CHG/status" 2>/dev/null || echo unknown)
+        cur_beh=$(read_cur_behaviour)
+
+        if [ "$cap" -ge "$STOP" ] 2>/dev/null; then
+            set_behaviour "inhibit-charge" "cap=${cap}% >= STOP=${STOP}%"
+        elif [ "$temp" -ge "$TEMP_MAX" ] 2>/dev/null; then
+            set_behaviour "inhibit-charge" "temp=${temp} >= TEMP_MAX=${TEMP_MAX}"
+        elif [ "$cap" -le "$START" ] 2>/dev/null && [ "$temp" -lt "$((TEMP_MAX - 30))" ] 2>/dev/null; then
+            set_behaviour "auto" "cap=${cap}% <= START=${START}% temp=${temp}"
+        fi
+
+        new_beh=$(read_cur_behaviour)
+        printf 'cap=%s temp=%s vbat_uv=%s ibat_ua=%s chg_status=%s behaviour=%s stop=%s start=%s temp_max=%s\n' \
+            "$cap" "$temp" "$vbat" "$ibat" "$chg_st" "$new_beh" "$STOP" "$START" "$TEMP_MAX" > "$STATE_FILE"
+        if [ "$new_beh" != "$last_state" ]; then
+            echo "polaris-charge-limit: state cap=${cap}% temp=${temp} vbat=${vbat}uV chg_status=${chg_st} behaviour=${new_beh}"
+            last_state="$new_beh"
+        fi
+    fi
+    sleep "$INTERVAL"
+done

@@ -1,0 +1,14 @@
+[Unit]
+Description=Polaris USB ConfigFS composite gadget (ACM + ECM)
+DefaultDependencies=no
+After=sys-kernel-config.mount local-fs.target
+Before=systemd-networkd.service network-pre.target serial-getty@ttyGS0.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/polaris-usb-gadget
+
+[Install]
+WantedBy=sysinit.target multi-user.target

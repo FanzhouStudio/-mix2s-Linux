@@ -34,7 +34,10 @@ if [[ ! -f "$src_dir/Makefile" ]]; then
     "$repo_dir/diagnostics/patches/0006-linux728-polaris-xbl-framebuffer-reserve.patch" \
     "$repo_dir/diagnostics/patches/0014-linux728-polaris-adsp-wifi-quirk.patch" \
     "$repo_dir/diagnostics/patches/0015-linux728-polaris-oem-ramoops-b0000000.patch" \
-    "$repo_dir/diagnostics/patches/0016-linux728-polaris-oem-reserved-memory-holes.patch"; do
+    "$repo_dir/diagnostics/patches/0016-linux728-polaris-oem-reserved-memory-holes.patch" \
+    "$repo_dir/diagnostics/patches/0017-linux728-pmi8998-fg-driver.patch" \
+    "$repo_dir/diagnostics/patches/0018-linux728-qcom-smbx-charge-behaviour.patch" \
+    "$repo_dir/diagnostics/patches/0019-linux728-polaris-pmi8998-battery-dt.patch"; do
     echo "Applying $(basename "$p")"
     patch --batch --forward -p1 -d "$src_dir" -i "$p"
   done
@@ -50,9 +53,16 @@ for marker in \
   'xbl_extra_mem: memory@85d00000' \
   'tz_extra_mem: memory@88f00000' \
   'ramdump_fb_mem: memory@af000000' \
-  'qcom,snoc-host-cap-skip-quirk'; do
+  'qcom,snoc-host-cap-skip-quirk' \
+  '&pmi8998_charger' \
+  '&pmi8998_fg'; do
   grep -Fq "$marker" "$dts" || { echo "Missing DTS marker: $marker" >&2; exit 1; }
 done
+
+pmi_dtsi="$src_dir/arch/arm64/boot/dts/qcom/pmi8998.dtsi"
+grep -Fq 'pmi8998_fg: fuel-gauge@4000' "$pmi_dtsi" || { echo "Missing pmi8998_fg node in pmi8998.dtsi" >&2; exit 1; }
+grep -Fq 'POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR' "$src_dir/drivers/power/supply/qcom_smbx.c" || { echo "Missing CHARGE_BEHAVIOUR in qcom_smbx.c" >&2; exit 1; }
+[[ -f "$src_dir/drivers/power/supply/pmi8998_fg.c" ]] || { echo "Missing drivers/power/supply/pmi8998_fg.c" >&2; exit 1; }
 
 mkdir -p "$out_dir" "$artifact_dir/modules" "$CCACHE_DIR"
 cp "$repo_dir/release/polaris-linux-7.2.8-running.config" "$out_dir/.config"
@@ -142,7 +152,9 @@ cp "$repo_dir/release/polaris-linux-7.2.8-running.config" "$out_dir/.config"
   --module QCOM_IPA \
   --module RMNET \
   --module CHARGER_QCOM_SMB2 \
-  --module QCOM_SPMI_RRADC
+  --module BATTERY_PMI8998_FG \
+  --module QCOM_SPMI_RRADC \
+  --module POWER_RESET_QCOM_PON
 
 make_args=(ARCH=arm64 LLVM=1)
 if command -v ccache >/dev/null 2>&1; then
@@ -179,7 +191,7 @@ for sym in \
   }
 done
 
-for sym in RESET_QCOM_PDC QCOM_RMTFS_MEM QCOM_IPA RMNET CHARGER_QCOM_SMB2 QCOM_SPMI_RRADC; do
+for sym in RESET_QCOM_PDC QCOM_RMTFS_MEM QCOM_IPA RMNET CHARGER_QCOM_SMB2 BATTERY_PMI8998_FG QCOM_SPMI_RRADC POWER_RESET_QCOM_PON; do
   grep -Fqx "CONFIG_${sym}=m" "$out_dir/.config" || {
     echo "Required module option missing: CONFIG_${sym}=m" >&2
     exit 1
@@ -198,7 +210,9 @@ modules_list=(
   drivers/net/ipa/ipa.ko
   drivers/net/ethernet/qualcomm/rmnet/rmnet.ko
   drivers/power/supply/qcom_smbx.ko
+  drivers/power/supply/pmi8998_fg.ko
   drivers/iio/adc/qcom-spmi-rradc.ko
+  drivers/power/reset/qcom-pon.ko
 )
 
 make -C "$src_dir" O="$out_dir" "${make_args[@]}" -j"$jobs" \

@@ -1,0 +1,12 @@
+[Unit]
+Description=Start SDM845 MSS once for WCN3990 Wi-Fi
+After=local-fs.target systemd-udev-settle.service network.target ssh.service qrtr-ns.service rmtfs.service tqftpserv.service pd-mapper.service
+Wants=qrtr-ns.service rmtfs.service tqftpserv.service pd-mapper.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/polaris-wifi-mss
+
+[Install]
+WantedBy=multi-user.target

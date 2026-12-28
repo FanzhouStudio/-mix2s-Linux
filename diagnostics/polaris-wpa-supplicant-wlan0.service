@@ -1,0 +1,14 @@
+[Unit]
+Description=WPA supplicant daemon for Polaris wlan0 (non-blocking)
+After=polaris-wifi-mss.service network.target
+Requires=polaris-wifi-mss.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/wpa_supplicant -c/etc/wpa_supplicant/wpa_supplicant-wlan0.conf -iwlan0
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

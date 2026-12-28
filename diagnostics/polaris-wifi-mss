@@ -1,0 +1,69 @@
+#!/bin/sh
+# Single-shot MSS startup for WCN3990 Wi-Fi (waits past 14s sync_state window).
+set -eu
+for m in rmtfs_mem reset_qcom_pdc rmnet ipa; do
+    modprobe "$m" 2>/dev/null || true
+done
+mkdir -p /dev/disk/by-partlabel
+for ev in /sys/class/block/*/uevent; do
+    [ -r "$ev" ] || continue
+    part=$(sed -n 's/^PARTNAME=//p' "$ev")
+    [ -n "$part" ] || continue
+    b=${ev%/uevent}
+    ln -sfn "/dev/${b##*/}" "/dev/disk/by-partlabel/$part"
+done
+
+# Wait until kernel uptime >= 20s so deferred-probe sync_state() (~14.1s) and
+# QRTR/rmtfs/tqftpserv/pd-mapper initialization settle before powering MSS.
+while [ "$(awk '{print int($1)}' /proc/uptime)" -lt 20 ]; do
+    sleep 1
+done
+
+mss=""
+for r in /sys/class/remoteproc/remoteproc*; do
+    [ -r "$r/name" ] || continue
+    [ "$(cat "$r/name")" = "4080000.remoteproc" ] && { mss="$r"; break; }
+done
+[ -n "$mss" ] || { echo "polaris-wifi-mss: MSS remoteproc not found" >&2; exit 1; }
+
+if [ "$(cat "$mss/state")" != "running" ]; then
+    echo "polaris-wifi-mss: starting MSS ($mss) once at uptime=$(cut -d' ' -f1 /proc/uptime)s"
+    echo start >"$mss/state"
+fi
+
+i=0
+while [ "$i" -lt 20 ] && [ "$(cat "$mss/state")" != "running" ]; do
+    sleep 1
+    i=$((i + 1))
+done
+[ "$(cat "$mss/state")" = "running" ] || { echo "polaris-wifi-mss: MSS failed to reach running" >&2; exit 1; }
+
+i=0
+while [ "$i" -lt 15 ] && [ ! -e /sys/class/net/wlan0 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+
+# One-shot ath10k_snoc rebind fallback if MSS is running but wlan0 has not appeared.
+if [ ! -e /sys/class/net/wlan0 ] &&
+   [ "$(cat "$mss/state")" = "running" ] &&
+   [ -L /sys/bus/platform/devices/18800000.wifi/driver ] &&
+   [ -w /sys/bus/platform/drivers/ath10k_snoc/unbind ] &&
+   [ -w /sys/bus/platform/drivers/ath10k_snoc/bind ]; then
+    echo "polaris-wifi-mss: wlan0 absent after 15s; retrying ath10k_snoc bind once"
+    echo 18800000.wifi >/sys/bus/platform/drivers/ath10k_snoc/unbind
+    sleep 2
+    echo 18800000.wifi >/sys/bus/platform/drivers/ath10k_snoc/bind
+    i=0
+    while [ "$i" -lt 20 ] && [ ! -e /sys/class/net/wlan0 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+fi
+
+if [ -e /sys/class/net/wlan0 ]; then
+    echo "polaris-wifi-mss: wlan0 ready at uptime=$(cut -d' ' -f1 /proc/uptime)s"
+else
+    echo "polaris-wifi-mss: wlan0 did not appear" >&2
+    exit 1
+fi

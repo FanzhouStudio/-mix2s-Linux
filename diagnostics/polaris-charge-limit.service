@@ -1,0 +1,12 @@
+[Unit]
+Description=Polaris 80%/70% 42C battery charge limiter (PMI8998)
+After=systemd-modules-load.service local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/polaris-charge-limit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

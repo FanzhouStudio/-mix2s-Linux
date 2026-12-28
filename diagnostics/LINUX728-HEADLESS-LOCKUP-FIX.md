@@ -54,10 +54,10 @@
 - 完整内核配置：[../release/polaris-linux-7.2.8-headless.config](../release/polaris-linux-7.2.8-headless.config)
 
 与桌面候选内核的主要差异：
-1. **干净补丁集**：在原版 `linux-7.2.8` 上仅依次应用 `0004`、`0006`、`0014`、`0015`、`0016`（不包含桌面显示补丁 `0000..0003`/`0005`/`0007..0010`）。
+1. **干净补丁集**：在原版 `linux-7.2.8` 上依次应用 `0004`、`0006`、`0014`、`0015`、`0016`、`0017`、`0018`、`0019`（不包含桌面显示补丁 `0000..0003`/`0005`/`0007..0010`）。注：既有补丁 `0014` 的 5 行上下文缺少前导空格，构建脚本沿用 `patch --batch --forward -p1` 默认容差应用；新增 `0017..0019` 均通过 `--fuzz=0` 零偏移校验。
 2. **关键能力全部内置（`=y`）**：无需额外 `.ko` 即可开机就绪：`QCOM_LMH`、`INTERCONNECT_QCOM_OSM_L3`、`QCOM_ICC_BWMON`、`QCOM_SPMI_TEMP_ALARM`、`QCOM_VADC_COMMON`、`QCOM_SPMI_ADC5`、`QCOM_WDT`、`PSTORE_RAM`/`CONSOLE`/`PMSG`、`HARDLOCKUP_DETECTOR_PREFER_BUDDY` + `HARDLOCKUP_DETECTOR_BUDDY`、`ZRAM`（LZ4/ZSTD）、`EXT4_FS`/`QUOTA`/`QFMT_V2`/`OVERLAY_FS`/`NFS_FS`、容器基础项（`CGROUPS`/`NAMESPACES`/`SECCOMP`/`BRIDGE`/`VETH`）、USB ConfigFS `ACM` + `ECM` + `NCM` + `RNDIS`。
 3. **关闭显示 KMS，保留独立 GPU 节点**：启用 `DRM_MSM=y`，禁用 `DRM_MSM_MDP4`/`MDP5`/`DPU`/`DP`/`DSI`/`HDMI`/`DRM_MSM_KMS_FBDEV`/`BACKLIGHT_QCOM_WLED`/`DRM_PANEL_NOVATEK_NT36672A`/`FB_SIMPLE`。
-4. **可选模块（`=m`）**：`reset-qcom-pdc.ko`、`rmtfs_mem.ko`、`ipa.ko`、`rmnet.ko`、`qcom_smbx.ko`、`qcom-spmi-rradc.ko`。
+4. **可选模块（`=m`）**：`reset-qcom-pdc.ko`、`rmtfs_mem.ko`、`ipa.ko`、`rmnet.ko`、`qcom_smbx.ko`、`pmi8998_fg.ko`、`qcom-spmi-rradc.ko`、`qcom-pon.ko`。
 
 ### `Run 5` 真机实测记录
 
@@ -103,15 +103,55 @@ python3 diagnostics/build-linux728-headless-bootimg.py \
 fastboot boot artifacts/linux728-polaris-headless/polaris-linux728-headless-ramdiag.img
 ```
 
-## 五、已验证与未验证边界
+## 五、持久化 Ubuntu 26.04.1 LTS 无头算力节点部署
+
+在 `Run 5` RAM-only 验证通过后，已备份原 LineageOS 22.2 分区（`boot`/`recovery`/`dtbo`/`vbmeta`），并将 `7.2.8-polaris-headless` 持久化部署至 `userdata`（`112G` `ext4`）：
+
+- **干净刷写 `userdata`**：使用零填充稀疏镜像（`CHUNK_FILL(0)` / `0xCAC2`）替代 `CHUNK_DONT_CARE`，避免残余 Android 元数据导致 `ext4_validate_block_bitmap: bg 31: bad block bitmap checksum`；在线 `resize2fs` 扩展至 `112G` 后 `e2fsck -fn` 为 `0` 错误。
+- **真实 `ext4` 读写压力回归**：在实盘读写模式下完成 30 秒 `512 MiB` `conv=fsync` 写入、副本拷贝与 SHA-256 校验，并发 `polaris-stress --mode all`（`120.8M` pf、`1,846` COW、`15.17B` ops），`dmesg` 零 `EXT4-fs error` / `RCU stall` / `Call trace`。
+- **持久化启动镜像与免按键 Fastboot**：新增 [build-linux728-headless-persistent-boot.py](build-linux728-headless-persistent-boot.py)（修复 `append_newc` 4 字节 CPIO 对齐并内置 `verify_cpio` 自检，测试打包 `cpio_entries=26`、`18,165,760 B`）；挂载 `PARTNAME=userdata` 校验 `/etc/polaris-headless-rootfs` 与 `systemd` 后 `switch_root`，失败时才回退至 USB `ACM+ECM` rescue shell。配合 `qcom-pon.ko` 可通过 `RESTART2("bootloader")` 免按键直接进入 Fastboot。
+- **USB 复合设备服务**：[polaris-usb-gadget](polaris-usb-gadget) 与 [polaris-usb-gadget.service](polaris-usb-gadget.service) 固定提供 `0525:a4a7` `ACM+ECM`（`usb0` `192.168.72.2/24`，主机侧不接管默认路由）。
+
+## 六、PMI8998 电池监控与 `80% / 70% / 42°C` 限电控制（补丁 `0017`–`0019`）
+
+- [0017-linux728-pmi8998-fg-driver.patch](patches/0017-linux728-pmi8998-fg-driver.patch)：从 `gitlab.com/sdm845-mainline/linux`（`sdm845/7.1-dev`，commit `95fed5fd`）移植 `pmi8998_fg.c` 电量计驱动至 Linux `7.2.8`。
+- [0018-linux728-qcom-smbx-charge-behaviour.patch](patches/0018-linux728-qcom-smbx-charge-behaviour.patch)：在 `qcom_smbx.c` 暴露可写 `POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR`（`auto` / `inhibit-charge`），通过切换 `CHARGING_ENABLE_CMD`（`0x42` `BIT(0)`）停止对电池充电，**不拉断 USBIN VBUS**，因此停充时 USB `ECM` 与 `SSH` 保持不断连。
+- [0019-linux728-polaris-pmi8998-battery-dt.patch](patches/0019-linux728-polaris-pmi8998-battery-dt.patch)：在 `pmi8998.dtsi` 添加 `pmi8998_fg: fuel-gauge@4000`，并在 `sdm845-xiaomi-polaris.dts` 启用 `&pmi8998_charger` 与 `&pmi8998_fg`。
+- **sysfs 注意事项**：充电节点为 `/sys/class/power_supply/pmi8998-charger`（连字符），电量计为 `/sys/class/power_supply/qcom-battery`；`qcom-battery/status` 存在电流符号怪癖，判断充停状态应读取 `pmi8998-charger/status` 与 `pmi8998-charger/charge_behaviour`。
+- **实测验证**：RAM-only 试启动下将 `charge_behaviour` 切为 `inhibit-charge` 后，15 秒内稳定显示 `Not charging`、`usbin_i=0 mA`、`vbat` 由 `4.400 V` 回落至 `4.236 V`，零 USB/SSH 断连；恢复 `auto` 正常。守护进程 [polaris-charge-limit](polaris-charge-limit)、配置 [polaris-charge-limit.conf](polaris-charge-limit.conf) 与单元 [polaris-charge-limit.service](polaris-charge-limit.service) 按 `STOP=80%`、`START=70%`、`TEMP_MAX=42.0°C`、`INTERVAL=30s` 执行滞回限电。
+
+## 七、WCN3990 Wi-Fi、NTP 自动校时与无人值守冷重启加固
+
+为实现插电即用的无头节点，新增并实测以下无凭证配置/服务模板（Wi-Fi SSID/密码仅存放于设备端 `0600` 文件，不入库）：
+
+1. **消除 `console=ttyGS0` 关机死锁**：[10-polaris-headless-systemd.conf](10-polaris-headless-systemd.conf)（部署为 `/etc/systemd/system.conf.d/10-polaris-headless.conf`）。当内核参数含 `console=ttyGS0,115200n8` 且主机无人读取 `/dev/ttyACM0` 时，`systemd` 关机输出的状态行会填满 `u_serial` TX 缓冲并令每行阻塞 `15s`；设置 `ShowStatus=no`、`LogTarget=journal`、`DefaultTimeoutStopSec=15s` 后，SSH 断开时间缩短至 `1–3s`。
+2. **消除 `systemd-timesyncd` 环依赖**：[polaris-systemd-timesyncd.service](polaris-systemd-timesyncd.service)（覆盖 `/etc/systemd/system/systemd-timesyncd.service`）。发行版单元包含 `Before=sysinit.target time-set.target` 且 drop-in 无法清空 `[Unit] Before=`，全量覆盖移除该前置依赖并将启动迁至 `multi-user.target` 后，`systemd-analyze verify` 零警告零环依赖。
+3. **避免 `rmtfs -s` 双启竞争与 `sync_state()` 碰撞**：[10-polaris-rmtfs.conf](10-polaris-rmtfs.conf)（`rmtfs -r -P`，移除 `-s` 并排在 `qrtr-ns`/`pd-mapper`/`tqftpserv` 之后），[polaris-wifi-mss](polaris-wifi-mss) 等待 `uptime >= 20s` 避开 `~14.1s` 的内核 `sync_state()` 窗口后再单次拉起 `4080000.remoteproc`，若 15s 未出 `wlan0` 则执行**一次** `ath10k_snoc` `unbind`/`bind` 回退。[polaris-wifi-mss.service](polaris-wifi-mss.service)（`After=network.target ssh.service`）与 [polaris-wpa-supplicant-wlan0.service](polaris-wpa-supplicant-wlan0.service)（不挂载 `Before=network.target`）使 USB `SSH` 不再被 Wi-Fi 阻塞。
+   - 固件提示：本内核未启用 `CONFIG_FW_LOADER_COMPRESS`，Ubuntu 26.04 的 `/lib/firmware/ath10k/WCN3990/hw1.0/*.zst` 与 `regulatory.db.zst` 需先用 `zstd -d` 解压。
+
+### 连续两次无人值守冷重启实测（不读取 `/dev/polaris-acm`）
+
+| 指标 | Reboot #1（`a6be305c`） | Reboot #2（`4400ea92`） |
+| --- | --- | --- |
+| `SSH_DOWN_AT` / `USB_ENUM_AT` / `NET_UP_AT` / `SSH_UP_AT` | `1s / 10s / 14s / 14s` | `3s / 14s / 18s / 18s` |
+| `polaris-wifi-mss` 启动 / `wlan0` 就绪 | `21.00s` 启动，`28.02s` 就绪（无重绑） | `21.05s` 启动，`27.048s` 出现一次间歇性 `modem_xpu_int.c:456:XPU violation End` 自动恢复后由单次 `ath10k_snoc` 重绑于 `60.33s` 就绪 |
+| `WIFI_IP_AT` / `NTP_SYNC_AT` | `40s / 82s` | `75s / 116s` |
+| Wi-Fi 速率 / HTTPS | `5745 MHz`, `-59 dBm`, `270.0 MBit/s`, `HTTP/2 200` | `5745 MHz`, `-58 dBm`, `520.0 MBit/s`, `HTTP/2 200` |
+| `FAILED_COUNT` / `CYCLE_COUNT` / 核心服务 | `0 / 0 / 11 active` | `0 / 0 / 11 active` |
+| 电池限电状态 | `inhibit-charge`、`Not charging`、`0 mA`、`99%`、`14.8°C` | `inhibit-charge`、`Not charging`、`0 mA`、`99%`、`15.0°C` |
+| 内核致命错误（`EXT4-fs`/`RCU`/lockup/trace） | `0` | `0`（仅上述单次可自愈 MSS `XPU violation`） |
+
+## 八、已验证与未验证边界
 
 已实证通过：
 - 补齐 `43 MiB` OEM `no-map` 空洞后，消除跨内核复现的 `T+017s` 总线级硬锁死（`Run 3/4/5` 合计高吞吐只读 UFS + 满内存页错误/COW 压测零异常）。
 - `7.2.8-polaris-headless` 在不加载 `.ko` 情况下自动启用 `schedutil` DVFS（`1.77 / 2.65 GHz`）、`zram0`、`renderD128` 与 USB `ACM + ECM` 复合连接（`425Mbps` 链路、DHCP、`ping` 零丢包）。
+- 持久化 Ubuntu 26.04.1 LTS `112G` `userdata` `ext4`（`e2fsck -fn` `0` 错误）与 30 秒真实 `ext4` 读写 + `polaris-stress --mode all` 零错误。
+- PMI8998 电量计与充电器监控、`inhibit-charge` 停充不掉 USB VBUS/ECM/SSH、`80% / 70% / 42°C` 守护进程冷重启自启生效。
+- 5 GHz WCN3990 Wi-Fi 自动接入、`systemd-timesyncd` NTP 自动校时、`qcom-pon.ko` 免按键进 Fastboot，以及连续 2 次不碰 `/dev/polaris-acm` 的无人值守冷重启（均达到 `FAILED_COUNT=0`、`CYCLE_COUNT=0`、11 服务全 `active`、`HTTP/2 200`、NTP 同步）。
 
-尚未验证（不得视为已通过）：
-- 带 `a630_zap.mbn` 的 Adreno 630 实际 3D/计算任务（`Run 5` 仅验证了 `renderD128` 设备节点初始化，未向 GPU 提交计算/渲染负载；`adreno 5000000.gpu` 提示使用 dummy `vdd`/`vddcx` regulator）。
+尚未验证 / 已知限制（不得视为已彻底消除）：
+- `modem_xpu_int.c:456:XPU violation End` 在 MSS 启动阶段仍为**间歇性现象**（`Reboot #1` 未出现，`Reboot #2` 在 `27.048s` 出现并由单次 `ath10k_snoc` 重绑自动恢复）；原因尚未完全根除。
+- 带 `a630_zap.mbn` 的 Adreno 630 实际 3D/计算任务（仅验证了 `renderD128` 设备节点初始化，未向 GPU 提交计算/渲染负载；`adreno 5000000.gpu` 提示使用 dummy `vdd`/`vddcx` regulator）。
 - 完整桌面环境（GNOME / Wayland / 浏览器 / Electron）在合入 `0016` 后的长稳回归。
-- 真实 `ext4` 密集读写压测（全程保持 `/dev/sda ro=1`）。
-- 7.2.8 下 `qcom_smbx.ko` / `qcom-spmi-rradc.ko` 电池充放电监控与限电控制。
-- Wi-Fi（`ath10k`）、蜂窝基带（`MSS`/`IPA`/`RMNET`）、音频及长时散热/供电续航（实测 Q10 USB `500 mA` 供电下持续满载会掉电，OPP `2.80 GHz` 档位亦未触发）。
+- 5 GHz Wi-Fi 数小时/数天级长稳耐久、蜂窝基带（`IPA`/`RMNET` 数据与通话）、音频及 OPP `2.80 GHz` 档位（实测 Q10 USB `500 mA` 供电下持续满载会掉电）。
