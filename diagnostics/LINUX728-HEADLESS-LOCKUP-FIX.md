@@ -141,7 +141,25 @@ fastboot boot artifacts/linux728-polaris-headless/polaris-linux728-headless-ramd
 | 电池限电状态 | `inhibit-charge`、`Not charging`、`0 mA`、`99%`、`14.8°C` | `inhibit-charge`、`Not charging`、`0 mA`、`99%`、`15.0°C` |
 | 内核致命错误（`EXT4-fs`/`RCU`/lockup/trace） | `0` | `0`（仅上述单次可自愈 MSS `XPU violation`） |
 
-## 八、已验证与未验证边界
+## 八、Adreno 630 GPU 固件升级、真硬件计算验证与 CPU 推理基准
+
+- **固件升级要求**：原 LineageOS 22.2 提取的 `a630_sqe.fw`（`31,980 B`, version `187`）会被 Linux `7.2.8` `a6xx_ucode_load` 拒绝（报错 `Have version 187 need at least 190`）。在设备端安装 Ubuntu 26.04 的 `linux-firmware-qualcomm-graphics`（`20260319.git217ca6e4-0ubuntu1.1`）并用 `zstd -d` 解压后（因未启用 `CONFIG_FW_LOADER_COMPRESS`），更新如下固件并**保留** Polaris 签名的 `a630_zap.mbn`：
+  - `/lib/firmware/qcom/a630_sqe.fw`：`34,188 B`，SHA-256 `1c21b527d9183487cc550dabbb3f43e555df5a977a461934fc61f0635a9aa90c`（旧件已备份至测试目录）
+  - `/lib/firmware/qcom/a630_gmu.bin`：`32,768 B`，SHA-256 `da8d9b1b1f5c1a0b311f32567093b4828f3c80031dd8435f91ac13c664e173a6`
+  - `/lib/firmware/qcom/sdm845/polaris/a630_zap.mbn`：`14,256 B`，SHA-256 `fe7a870b3adc6f0d8e58d682ba54c4689188c679ad1433a68e6616896e57882f`（未改动）
+  - 重启后内核成功加载新固件并暴露 **`Turnip Adreno (TM) 630 (4096 MiB)`**，全程无 GPU/GMU/SMMU 报错（注：无头内核禁用 KMS，`vulkaninfo --summary` 会在 `vkGetPhysicalDeviceDisplayPlanePropertiesKHR` 退出，不影响 headless compute）。
+- **Turnip Vulkan FP32 真硬件计算实测**（`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json`，Mesa `26.2.4`，API `1.3.354`）：
+  - 硬件特性：`shaderFloat16=1`、`shaderInt8=1`、`storageBuffer16BitAccess=0`、`uniformAndStorageBuffer16BitAccess=0`。
+  - 朴素 `16×16` tiled FP32 SGEMM（`vk_sgemm`，无 vec4/寄存器分块优化）：`256×256` 数值校验 `max_abs_err=1.19209e-06`（`PASS`，`3.855 ms` / `8.70 GFLOPS`）；`512×512` `13.530 ms` / `19.84 GFLOPS`；`1024×1024` `101.231 ms` / **`21.21 GFLOPS`**（峰值温度 `31.2°C`，`dmesg` 零错误）。
+- **Mesa RusticL OpenCL 3.1 探测**（`RUSTICL_ENABLE=freedreno`）：成功识别 **`FD630`**（Qualcomm，2 CU，`710 MHz`，全局内存 `2.695 GiB` / 单分配上限 `2 GiB`，支持 `cl_khr_fp16`、`cl_khr_integer_dot_product`、`__opencl_c_subgroups`，`dmesg` 零错误）。
+- **LLM 推理实测（`llama.cpp b13736` / `Qwen2.5-0.5B-Instruct Q4_K_M`，`ctx=2048`，`temp=0`，16 题）**：
+  - **CPU**：`2T` 大核（`4-5`）`14.87 t/s`（prompt `22.79 t/s`，`63.4°C`）；**`4T` 大核（`4-7`）`24.62 t/s`**（prompt `43.49 t/s`，`78.7°C`，最优）；`8T` 全核（`0-7`）`7.65 t/s`（prompt `52.11 t/s`，`75.3°C`，大小核同步拖慢解码）。三组均短题 `8/8`、长题 `8/8`、零内核报错。
+  - **GPU（尚无 `llama.cpp` `token/s` 实测值）**：
+    - 预编译 `ggml-vulkan`（`ggml-vulkan.cpp:6385`）强检查 `vk11_features.storageBuffer16BitAccess`，而初代 A630 上为 `0`（即使设 `GGML_VK_DISABLE_F16=1` 仍报 `does not support 16-bit storage.`）。
+    - 预编译 Snapdragon 包 `ggml-opencl`（`ggml-opencl.cpp:675-717`）仅接受名称含 `Adreno`/`Qualcomm` 或版本含 `Adreno` 的设备，拒绝 RusticL 的 `FD630` 且要求 OpenCL C 2.0+（当前 RusticL 报 `OpenCL C 1.2`），Hexagon 后端亦缺少闭源 `libcdsprpc.so`。
+    - 自研算子可直接通过 Turnip Vulkan Compute 或 RusticL OpenCL 3.1 调用 A630。
+
+## 九、已验证与未验证边界
 
 已实证通过：
 - 补齐 `43 MiB` OEM `no-map` 空洞后，消除跨内核复现的 `T+017s` 总线级硬锁死（`Run 3/4/5` 合计高吞吐只读 UFS + 满内存页错误/COW 压测零异常）。
@@ -149,9 +167,10 @@ fastboot boot artifacts/linux728-polaris-headless/polaris-linux728-headless-ramd
 - 持久化 Ubuntu 26.04.1 LTS `112G` `userdata` `ext4`（`e2fsck -fn` `0` 错误）与 30 秒真实 `ext4` 读写 + `polaris-stress --mode all` 零错误。
 - PMI8998 电量计与充电器监控、`inhibit-charge` 停充不掉 USB VBUS/ECM/SSH、`80% / 70% / 42°C` 守护进程冷重启自启生效。
 - 5 GHz WCN3990 Wi-Fi 自动接入、`systemd-timesyncd` NTP 自动校时、`qcom-pon.ko` 免按键进 Fastboot，以及连续 2 次不碰 `/dev/polaris-acm` 的无人值守冷重启（均达到 `FAILED_COUNT=0`、`CYCLE_COUNT=0`、11 服务全 `active`、`HTTP/2 200`、NTP 同步）。
+- 升级 `a630_sqe.fw` / `a630_gmu.bin` 后，Adreno 630 通过 Turnip Vulkan FP32 计算校验（`vk_sgemm` `1024×1024` `21.21 GFLOPS`、`31.2°C`、零 GPU/GMU/SMMU 报错），RusticL OpenCL 3.1 正常识别 `FD630`，ARM64 CPU `llama.cpp` `4T` 大核实测 `24.62 t/s`（`8/8` 短题、`8/8` 长题）。
 
 尚未验证 / 已知限制（不得视为已彻底消除）：
+- Adreno 630 上的 LLM 推理（预编译 `llama.cpp b13736` Vulkan / OpenCL / Hexagon 后端均不支持当前开源驱动栈，**尚无 GPU `token/s` 实测数据**；`adreno 5000000.gpu` 仍提示使用 dummy `vdd`/`vddcx` regulator）。
 - `modem_xpu_int.c:456:XPU violation End` 在 MSS 启动阶段仍为**间歇性现象**（`Reboot #1` 未出现，`Reboot #2` 在 `27.048s` 出现并由单次 `ath10k_snoc` 重绑自动恢复）；原因尚未完全根除。
-- 带 `a630_zap.mbn` 的 Adreno 630 实际 3D/计算任务（仅验证了 `renderD128` 设备节点初始化，未向 GPU 提交计算/渲染负载；`adreno 5000000.gpu` 提示使用 dummy `vdd`/`vddcx` regulator）。
 - 完整桌面环境（GNOME / Wayland / 浏览器 / Electron）在合入 `0016` 后的长稳回归。
 - 5 GHz Wi-Fi 数小时/数天级长稳耐久、蜂窝基带（`IPA`/`RMNET` 数据与通话）、音频及 OPP `2.80 GHz` 档位（实测 Q10 USB `500 mA` 供电下持续满载会掉电）。
