@@ -154,9 +154,15 @@ fastboot boot artifacts/linux728-polaris-headless/polaris-linux728-headless-ramd
 - **Mesa RusticL OpenCL 3.1 探测**（`RUSTICL_ENABLE=freedreno`）：成功识别 **`FD630`**（Qualcomm，2 CU，`710 MHz`，全局内存 `2.695 GiB` / 单分配上限 `2 GiB`，支持 `cl_khr_fp16`、`cl_khr_integer_dot_product`、`__opencl_c_subgroups`，`dmesg` 零错误）。
 - **LLM 推理实测（`llama.cpp b13736` / `Qwen2.5-0.5B-Instruct Q4_K_M`，`ctx=2048`，`temp=0`，16 题）**：
   - **CPU**：`2T` 大核（`4-5`）`14.87 t/s`（prompt `22.79 t/s`，`63.4°C`）；**`4T` 大核（`4-7`）`24.62 t/s`**（prompt `43.49 t/s`，`78.7°C`，最优）；`8T` 全核（`0-7`）`7.65 t/s`（prompt `52.11 t/s`，`75.3°C`，大小核同步拖慢解码）。三组均短题 `8/8`、长题 `8/8`、零内核报错。
-  - **GPU（尚无 `llama.cpp` `token/s` 实测值）**：
+  - **GPU（预编译二进制限制）**：
     - 预编译 `ggml-vulkan`（`ggml-vulkan.cpp:6385`）强检查 `vk11_features.storageBuffer16BitAccess`，而初代 A630 上为 `0`（即使设 `GGML_VK_DISABLE_F16=1` 仍报 `does not support 16-bit storage.`）。
-    - 预编译 Snapdragon 包 `ggml-opencl`（`ggml-opencl.cpp:675-717`）仅接受名称含 `Adreno`/`Qualcomm` 或版本含 `Adreno` 的设备，拒绝 RusticL 的 `FD630` 且要求 OpenCL C 2.0+（当前 RusticL 报 `OpenCL C 1.2`），Hexagon 后端亦缺少闭源 `libcdsprpc.so`。
+    - 预编译 Snapdragon 包 `ggml-opencl`（`ggml-opencl.cpp:675-717`）仅接受名称含 `Adreno`/`Qualcomm` 或版本含 `Adreno` 的设备，拒绝 RusticL 的 `FD630`（且需匹配 OpenCL 3.1 / `-cl-std=CL3.0` 与 `cl_khr_subgroup_*` 扩展），Hexagon 后端亦缺少闭源 `libcdsprpc.so`。
+  - **GPU（源码打补丁版 `ggml-opencl` / Mesa RusticL `FD630` 实测通过）**：
+    - 基于 `llama.cpp b13736`（`4eb33e71b1aa407453e8f3421924f80ea278d26f`）应用 [llama-b13736-rusticl-fd630.patch](llama-b13736-rusticl-fd630.patch)（7 文件，`+34/-3`），CMake 参数：`-DGGML_OPENCL=ON -DGGML_OPENCL_TARGET_VERSION=300 -DGGML_OPENCL_USE_ADRENO_KERNELS=OFF -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=OFF -DGGML_OPENCL_EMBED_KERNELS=ON`。
+    - **关键适配与运行环境变量**：必须设置 **`RUSTICL_ENABLE=freedreno IR3_SHADER_DEBUG=thread64`**。默认 `ir3` 会把多 subgroup 工作组编译为 wave128（跨 subgroup 归约失配），`thread64` 可将 `{64,1,1}`、`{64,2,1}`、`{128,1,1}`、`{256,1,1}` 全部稳定锁定为 wave64，对齐 `ggml-opencl` 的 `N_SIMDWIDTH=64`。补丁同时将 OpenCL C `3.x` 选项钳位为 `-cl-std=CL3.0`、注入 `ADRENO_GPU=1` 等宏、用 `!defined(cl_khr_subgroup_shuffle)` 保护 `qcom_sub_group_shuffle_xor`，并在 `rope.cl` / `tsembd.cl` 使用 `native_cos`/`native_sin` 绕开 Ubuntu 上游 `libclc-22` 的 `cos()`/`sin()` 链接错误（`nir_shader not fully linked`；实测 `[0, 31.75]` 最大误差 `2.305e-06`，`[0, 3810]` 为 `3.117e-04`）。
+    - **卸载核验（`llama-server -lv 4`）**：`GPUOpenCL: FD630 (2760 MiB, 1736 MiB free)`，`offloaded 25/25 layers to GPU`（OpenCL 模型权重 `373.79 MiB`、KV 缓存 `24.00 MiB`、计算缓冲 `65.76 MiB`；CPU 仅保留词表嵌入 `89.26 MiB` 与 `13.26 MiB` 计算缓冲）。
+    - **`llama-bench` 裸测（`-ngl 99 -t 4 -p 64 -n 32 -r 2 -fa 0`）**：**`pp64 = 59.42 ± 0.63 t/s`**（高于 CPU 4 大核 `43.49` 与 8 全核 `52.11`）、**`tg32 = 3.22 ± 0.01 t/s`**（`dmesg` 零错误）。
+    - **16 题 BrainLab v0.6 基准（`-ngl 99 -dev GPUOpenCL -fa off -t 4`, 绑核 `4-7`）**：中位可见 **`3.17 t/s`**（端到端 wall `3.04 t/s`）、中位 prompt **`34.02 t/s`**、短题 **`8/8`**、长题 **`8/8`**、模型加载 `8.70 s`、峰值 RSS `606.9 MiB`、峰值温度 **`34.5°C`**、电量 `85% → 85%`（`inhibit-charge`），`dmesg` 零 GPU/GMU/SMMU 报错（注：开源 RusticL 无高通私有 Adreno GEMV kernel，逐 token 解码受小 kernel 提交开销与未重排访存限制，批量计算 `pp64` 显著快于单步解码）。
     - 自研算子可直接通过 Turnip Vulkan Compute 或 RusticL OpenCL 3.1 调用 A630。
 
 ## 九、已验证与未验证边界
@@ -168,9 +174,10 @@ fastboot boot artifacts/linux728-polaris-headless/polaris-linux728-headless-ramd
 - PMI8998 电量计与充电器监控、`inhibit-charge` 停充不掉 USB VBUS/ECM/SSH、`80% / 70% / 42°C` 守护进程冷重启自启生效。
 - 5 GHz WCN3990 Wi-Fi 自动接入、`systemd-timesyncd` NTP 自动校时、`qcom-pon.ko` 免按键进 Fastboot，以及连续 2 次不碰 `/dev/polaris-acm` 的无人值守冷重启（均达到 `FAILED_COUNT=0`、`CYCLE_COUNT=0`、11 服务全 `active`、`HTTP/2 200`、NTP 同步）。
 - 升级 `a630_sqe.fw` / `a630_gmu.bin` 后，Adreno 630 通过 Turnip Vulkan FP32 计算校验（`vk_sgemm` `1024×1024` `21.21 GFLOPS`、`31.2°C`、零 GPU/GMU/SMMU 报错），RusticL OpenCL 3.1 正常识别 `FD630`，ARM64 CPU `llama.cpp` `4T` 大核实测 `24.62 t/s`（`8/8` 短题、`8/8` 长题）。
+- 源码打补丁版 `llama.cpp b13736` `ggml-opencl`（Mesa RusticL `FD630` + `IR3_SHADER_DEBUG=thread64`）实测通过 `25/25` 层 GPU 卸载：`llama-bench` `pp64 = 59.42 ± 0.63 t/s`、`tg32 = 3.22 ± 0.01 t/s`；16 题 BrainLab v0.6 中位可见 `3.17 t/s`（prompt `34.02 t/s`）、短题 `8/8`、长题 `8/8`、峰值 `34.5°C`、零 GPU/GMU/SMMU 报错。
 
 尚未验证 / 已知限制（不得视为已彻底消除）：
-- Adreno 630 上的 LLM 推理（预编译 `llama.cpp b13736` Vulkan / OpenCL / Hexagon 后端均不支持当前开源驱动栈，**尚无 GPU `token/s` 实测数据**；`adreno 5000000.gpu` 仍提示使用 dummy `vdd`/`vddcx` regulator）。
+- 预编译 `llama.cpp b13736` 的 Vulkan（A630 `storageBuffer16BitAccess=0`）/ Snapdragon OpenCL / Hexagon 二进制仍不兼容当前开源驱动栈；开源 RusticL 缺少高通闭源私有 Adreno GEMV kernel，导致逐 token 解码仅 `3.17–3.22 t/s`（远低于 CPU 4 大核 `24.62 t/s`）；`adreno 5000000.gpu` 仍提示使用 dummy `vdd`/`vddcx` regulator。
 - `modem_xpu_int.c:456:XPU violation End` 在 MSS 启动阶段仍为**间歇性现象**（`Reboot #1` 未出现，`Reboot #2` 在 `27.048s` 出现并由单次 `ath10k_snoc` 重绑自动恢复）；原因尚未完全根除。
 - 完整桌面环境（GNOME / Wayland / 浏览器 / Electron）在合入 `0016` 后的长稳回归。
 - 5 GHz Wi-Fi 数小时/数天级长稳耐久、蜂窝基带（`IPA`/`RMNET` 数据与通话）、音频及 OPP `2.80 GHz` 档位（实测 Q10 USB `500 mA` 供电下持续满载会掉电）。
